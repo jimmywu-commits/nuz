@@ -1208,6 +1208,17 @@ function calibrate(L){
 /* Chinese keeps the PSD-fitted spacing / vertical stretch; foreign text uses plain metrics. Size shrinks only to stay inside the safe area. */
 /* Migrant foreign copy: the size is fixed by the text HEIGHT only (design size, capped so the whole line - diacritics and enlarged digits included - stays inside the limit).
    It never shrinks because the line is long: too long simply cannot be typed (see the input handler). */
+/* NUZ foreign copy: the font size is FIXED per layer = the size at which the reference line fits the placeable width (the lines in the brief:
+   white "First Order for $0" 18 chars, yellow "New Users Exclusive" 19, sub "Popular Picks. Availability May Vary" 36). No shrinking; longer cannot be typed. */
+const EN_REF={head:'First Order for $0',yellow:'New Users Exclusive',sub:'Popular Picks. Availability May Vary'},EN_MAX={head:18,yellow:19,sub:36};
+function enSizeOf(L){
+  const key=L.sz0+'|'+L.maxW+'|'+L.weight+'|'+(L.fx||'');
+  if(L._enKey===key)return L._enSize;
+  const P=Object.assign({},L,{text:EN_REF[L.key],digitK:0,pctK:0,vs:1});P.spR=P.keepSp?P.spH:0;
+  let s=L.sz0;
+  for(let i=0;i<6;i++){P.size=s;P.spacing=P.spR*s;const w=inkBox(P).w;if(!L.maxW||w<=L.maxW+0.3)break;s*=L.maxW/w;}
+  L._enKey=key;L._enSize=s;return s;
+}
 function fixedSize(L){
   const hasD=/\d/.test(L.text),lim=hLimitOf(L),limL=(L.hLim.mode==='digits'&&L.key==='yellow'&&hasD)?L.hLim.y:0;
   L.size=L.sz0;L.spacing=L.spR*L.sz0;
@@ -1219,6 +1230,11 @@ function fixedSize(L){
 }
 /* would this text still fit the width of layer l2 at its fixed height size? (Chinese keeps its own rules) */
 function fitsFixed(l2,v){
+  if(l2.enMax&&!isHan(v)){
+    if(v.length>l2.enMax)return false;
+    const P=Object.assign({},l2,{text:v,vs:1});P.spR=P.keepSp?P.spH:0;P.size=enSizeOf(l2);P.spacing=P.spR*P.size;
+    return !P.maxW||inkBox(P).w<=P.maxW+0.5;
+  }
   if(!l2.hLim||isHan(v))return true;
   const P=Object.assign({},l2,{text:v});P.spR=P.keepSp?P.spH:0;P.vs=1;
   if(P.hLim.mode==='digits'&&P.key==='yellow')P.digitK=/\d/.test(v)?P.hLim.yd/P.hLim.y:0;
@@ -1229,7 +1245,8 @@ function applyLang(L){
   if(L.hLim&&L.hLim.mode==='digits'&&L.key==='yellow')L.digitK=(!han&&/\d/.test(L.text))?L.hLim.yd/L.hLim.y:0;   /* NUZ English yellow: only the number is enlarged */
   L.spR=(han||L.keepSp)?L.spH:0;L.vs=han?L.vsH:1;
   const sp0=L.spR*L.sz0,w0=inkBox(Object.assign({},L,{size:L.sz0,spacing:sp0})).w;
-  if(!han&&L.hLim){fixedSize(L);const wN=inkBox(L).w;if(L.maxW&&wN>L.maxW+0.5){const k=L.maxW/wN;L.size*=k;L.spacing*=k;}}   /* the shrink is only a safety net (e.g. text coming from another placement) */
+  if(!han&&L.enMax){const s=enSizeOf(L);L.size=s;L.spacing=L.spR*s;const wN=inkBox(L).w;if(L.maxW&&wN>L.maxW+0.5){const k=L.maxW/wN;L.size*=k;L.spacing*=k;}}
+  else if(!han&&L.hLim){fixedSize(L);const wN=inkBox(L).w;if(L.maxW&&wN>L.maxW+0.5){const k=L.maxW/wN;L.size*=k;L.spacing*=k;}}   /* the shrink is only a safety net (e.g. text coming from another placement) */
   else if(!L.maxW||w0<=L.maxW){L.size=L.sz0;L.spacing=sp0;}
   else if(L.anchorB&&han){
     /* headline: tighten tracking first (V2: −3.5% of the size, V1: −2%, both measured from the supplied references, glyphs stay separated), only then shrink the type */
@@ -1404,7 +1421,9 @@ function genDoc(def){
   });
   return {layers:L};
 }
-function attachLim(id,d){const b=limOf(id);if(b){const lim=Object.assign({},b,{mode:/^M\d/.test(id)?'line':'digits'});   /* Migrant: whole-line limit; NUZ: letters stay at y, the discount number grows to yd */
+function attachLim(id,d){
+  if(!/^M\d/.test(id))d.layers.forEach(l=>{if(l.type==='text'&&!l.cta&&EN_MAX[l.key])l.enMax=EN_MAX[l.key];});   /* NUZ: foreign character cap + fixed size */
+  const b=limOf(id);if(b){const lim=Object.assign({},b,{mode:/^M\d/.test(id)?'line':'digits'});   /* Migrant: whole-line limit; NUZ: letters stay at y, the discount number grows to yd */
   d.layers.forEach(l=>{if(l.type==='text'&&(l.key==='head'||l.key==='yellow'))l.hLim=lim;});}return d;}
 function makeDoc(def){
   const d=def.mig?genMigDoc(def):(def.legacy?defaultDoc(def.legacy):genDoc(def));d.v=def.v;
@@ -2025,7 +2044,7 @@ function tabsBar(){
 function buildCopyTab(box){
   doc().layers.filter(l=>l.type==='text').forEach(L=>{
     const max=L.maxChars||0;
-    const cntTxt=v=>{if(!max)return '';const n=normPreview(v);return hasCJK(n)?fmtUnits(unitsOf(n))+'/'+max:'純外文不限字數';};
+    const cntTxt=v=>{if(L.enMax&&v&&!isHan(v))return v.length+'/'+L.enMax+' 字（外文）';if(!max)return '';const n=normPreview(v);return hasCJK(n)?fmtUnits(unitsOf(n))+'/'+max:'純外文不限字數';};
     const cnt=el('span',{},cntTxt(L.text));
     const inp=el('input',{type:'text','data-key':L.key,id:'f_'+L.key});inp.value=L.text;
     let composing=false,prevText=L.text;
@@ -2033,7 +2052,7 @@ function buildCopyTab(box){
       let v=inp.value;
       if(max){const c=capNormalized(v,max);if(c!==v){v=c;inp.value=v;}}
       let full='';
-      if(L.hLim&&!isHan(v)){   /* fixed height, no shrinking: refuse what would not fit the width in this or any synced placement */
+      if((L.hLim||L.enMax)&&!isHan(v)){   /* fixed height, no shrinking: refuse what would not fit the width in this or any synced placement */
         /* checked against the placement being edited only (its own placeable width); other synced placements keep the same fixed height and only shrink as a last resort */
         const targets=[{r:curT(),d:doc()}];
         const blocker=s=>targets.find(x=>{const l2=x.d.layers.find(y=>y.key===L.key);return l2&&!fitsFixed(l2,s);});
@@ -2044,11 +2063,11 @@ function buildCopyTab(box){
           const ins=v.slice(i,v.length-j),tail=v.slice(v.length-j);let k=ins.length,cand=v;
           while(k>0&&!fits(cand)){k--;cand=v.slice(0,i)+ins.slice(0,k)+tail;}
           if(!fits(cand)){cand=v;while(cand&&!fits(cand))cand=cand.slice(0,-1);}
-          full=(blocker(v)||targets[0]).r.label;v=cand;inp.value=v;try{inp.setSelectionRange(Math.min(v.length,i+k),Math.min(v.length,i+k));}catch(e){}
+          full=(L.enMax&&v.length>L.enMax)?'字數上限 '+L.enMax+' 字':'寬度上限（'+(blocker(v)||targets[0]).r.label+'）';v=cand;inp.value=v;try{inp.setSelectionRange(Math.min(v.length,i+k),Math.min(v.length,i+k));}catch(e){}
         }
       }
       prevText=v;   /* Chinese = 1, digits / letters / symbols = 0.5; pure foreign text: unlimited */
-      L.text=v;normalizeText(L);cnt.textContent=full?'已達寬度上限（'+full+'）':cntTxt(v);cnt.style.color=full?'#ff8a80':'';
+      L.text=v;normalizeText(L);cnt.textContent=full?'已達'+full:cntTxt(v);cnt.style.color=full?'#ff8a80':'';
       if(state.sync.on){state.batch.texts[L.key]=v;syncTargets().forEach(r=>{if(r.id!==state.tpl)setTextOn(ensureDoc(r),L.key,v);});}
       buildLayers();requestRender();scheduleCommit();
     };
@@ -2080,7 +2099,7 @@ function buildCopyTab(box){
     const pwarn=attachBanGuard(inp,true,apply);
     box.append(el('div',{class:'field'},el('label',{for:'f_'+key},el('span',{},'價格標金額（'+PRICE_KEYS[key]+'）'),el('span',{},'最多 7 字')),inp,pwarn));
   });
-  box.append((limOf(curT().id)?el('p',{class:'hint'},'外文字高上限（含聲調符號）：白字 '+limOf(curT().id).w+' px、黃字 '+limOf(curT().id).y+' px；黃字含數字（折數）時'+(curT().brand==='NUZ'?'，數字放大到 '+limOf(curT().id).yd+' px、字母維持 '+limOf(curT().id).y+' px。':'整行上限 '+limOf(curT().id).yd+' px。')+'字高固定、不會縮小；一行放不下時無法再輸入。中文不受此限。'):''),el('p',{class:'hint'},'字數上限：白字 7、黃字 8。中文字算 1 字，數字、英文、符號算 0.5 字（例：滿$1,000＝4 字）；整段都是外文（不含任何中文字）則不限字數。字數多時字級會自動縮小（Migrant 外文除外：字高固定，放不下即無法再輸入）。價格標金額最多 7 個字元，過長會自動縮小。'),el('p',{class:'hint'},BAN_OK?'禁用詞防呆：輸入時即時提示，離開欄位時自動改字或移除；匯出前會再檢查一次。文案中 4 位以上的數字會自動加千分位（1000 → 1,000）；價格標輸入數字會自動補上「$」與千分位。':'（禁用詞引擎未載入）'),banListEl());
+  box.append((doc().layers.some(l=>l.enMax)?el('p',{class:'hint'},'外文字數上限（含空格）：白字 '+EN_MAX.head+'、黃字 '+EN_MAX.yellow+'、副標 '+EN_MAX.sub+' 字。外文字級固定、不會縮小，字數或寬度放不下即無法再輸入；中文維持原本規則。'):''),(limOf(curT().id)?el('p',{class:'hint'},'外文字高上限（含聲調符號）：白字 '+limOf(curT().id).w+' px、黃字 '+limOf(curT().id).y+' px；黃字含數字（折數）時'+(curT().brand==='NUZ'?'，數字放大到 '+limOf(curT().id).yd+' px、字母維持 '+limOf(curT().id).y+' px。':'整行上限 '+limOf(curT().id).yd+' px。')+'字高固定、不會縮小；一行放不下時無法再輸入。中文不受此限。'):''),el('p',{class:'hint'},'字數上限：白字 7、黃字 8。中文字算 1 字，數字、英文、符號算 0.5 字（例：滿$1,000＝4 字）；整段都是外文（不含任何中文字）則不限字數。字數多時字級會自動縮小（外文除外：字級固定，放不下即無法再輸入）。價格標金額最多 7 個字元，過長會自動縮小。'),el('p',{class:'hint'},BAN_OK?'禁用詞防呆：輸入時即時提示，離開欄位時自動改字或移除；匯出前會再檢查一次。文案中 4 位以上的數字會自動加千分位（1000 → 1,000）；價格標輸入數字會自動補上「$」與千分位。':'（禁用詞引擎未載入）'),banListEl());
 }
 function buildProdTab(box){
   const d=doc();
